@@ -28,6 +28,7 @@
  */
 package hscript;
 
+import hscript.utils.TypeListRegistry;
 import haxe.Exception;
 import haxe.ds.StringMap;
 import haxe.ds.ObjectMap;
@@ -40,6 +41,7 @@ import hscript.Expr;
 import haxe.Constraints.IMap;
 
 using StringTools;
+using hscript.utils.FieldsUtil;
 
 private enum Stop {
 	SBreak;
@@ -93,22 +95,17 @@ class Interp {
 
 	private var __instanceFields:Map<String, Bool>;
 
-	/** Maps an array of field names into a lookup map (O(1) membership checks). **/
-	private static function fieldsToMap(m:Map<String, Bool>, fields:Array<String>, clear:Bool = true) {
-		if(clear) m.clear();
-		for (f in fields) m.set(f, true);
-	}
-
 	public var scriptObject(default, set):Dynamic;
 	public function set_scriptObject(v:Dynamic) {
-		if(__instanceFields == null) __instanceFields = []; // TODO: only create the map if the value is not null.
+		if(__instanceFields == null && v != null) __instanceFields = [];
 		switch(Type.typeof(v)) {
 			case TClass(c): // Class Access
-				fieldsToMap(__instanceFields, Type.getInstanceFields(c));
+				__instanceFields.clear();
+				__instanceFields.setFields(Type.getInstanceFields(c));
 				if(v is IHScriptCustomClassBehaviour) {
 					var classFields:Array<String> = cast(v, IHScriptCustomClassBehaviour).__class__fields;
 					if(classFields != null)
-						fieldsToMap(__instanceFields, classFields, false);
+						__instanceFields.setFields(classFields);
 					inCustomClass = true;
 					_scriptObjectType = SCustomClass;
 				} else if(v is IHScriptCustomAccessBehaviour) {
@@ -122,14 +119,15 @@ class Interp {
 				var cls = Type.getClass(v);
 				switch(Type.typeof(cls)) {
 					case TClass(c): // Static Class Access
-						fieldsToMap(__instanceFields, Type.getInstanceFields(c));
+						__instanceFields.clear();
+						__instanceFields.setFields(Type.getInstanceFields(c));
 						_scriptObjectType = SStaticClass;
 					default: // Object Access
-						fieldsToMap(__instanceFields, Reflect.fields(v));
+						__instanceFields.setFields(Reflect.fields(v));
 						_scriptObjectType = SObject;
 				}
 			default: // Null or other
-				__instanceFields.clear();
+				if (__instanceFields != null) __instanceFields.clear();
 				_scriptObjectType = SNull;
 		}
 		hasScriptObject = v != null;
@@ -148,7 +146,7 @@ class Interp {
 	/**
 	 * Custom Import resolver. It's called when an import couldn't be resolved.
 	 */
-	public var importFailedCallback:Array<String>->Null<String>->Bool;
+	public var importFailedCallback:Array<String>->Null<String>->?Bool->Bool;
 
 	public var customClasses:Map<String, CustomClassHandler>;
 	public var variables:Map<String, Dynamic>;
@@ -175,10 +173,22 @@ class Interp {
 
 	public var allowStaticVariables:Bool = false;
 	public var allowPublicVariables:Bool = false;
+	#if !hscriptNoWildcardImports
+	public var allowWildcardImports:Bool = true;
+	#end
 
+	@:deprecated("refer to 'hscript.Config.IMPORT_BLACKLIST'")
 	public var importBlocklist(get, never):Array<String>;
 	private inline function get_importBlocklist():Array<String> {
 		return Config.IMPORT_BLACKLIST;
+	}
+
+	private static function isBlocked(className:String):Bool {
+		for (blocked in Config.IMPORT_BLACKLIST)
+			if (className == blocked || className.startsWith(blocked + "."))
+				return true;
+		
+		return false;
 	}
 
 	var usingHandler:UsingHandler;
@@ -573,8 +583,10 @@ class Interp {
 
 	public function execute(expr:Expr):Dynamic {
 		depth = 0;
-		(locals ??= new Map()).clear();
-		(declared ??= []).resize(0);
+		if (locals == null) locals = new Map();
+		locals.clear();
+		if (declared == null) declared = [];
+		declared.resize(0);
 		return exprReturn(expr);
 	}
 
@@ -716,9 +728,9 @@ class Interp {
 					case VNotFound:
 						var cached = __typeResolveCache.get(id);
 						if (cached != null) return cached;
-						var cl = Type.resolveClass(id);
+						var cl = isBlocked(id) ? null : Tools.safeResolveClass(id);
 						if(cl != null) { __typeResolveCache.set(id, cl); return cl; }
-						var en = Type.resolveEnum(id);
+						var en = isBlocked(id) ? null : Tools.safeResolveEnum(id);
 						if(en != null) { __typeResolveCache.set(id, en); return en; }
 						if (doException) error(EUnknownVariable(id));
 						null;
@@ -801,9 +813,9 @@ class Interp {
 		varLocationCache.set(id, VNotFound);
 		var cached = __typeResolveCache.get(id);
 		if (cached != null) return cached;
-		var cl = Type.resolveClass(id);
+		var cl = isBlocked(id) ? null : Tools.safeResolveClass(id);
 		if(cl != null) { __typeResolveCache.set(id, cl); return cl; }
-		var en = Type.resolveEnum(id);
+		var en = isBlocked(id) ? null : Tools.safeResolveEnum(id);
 		if(en != null) { __typeResolveCache.set(id, en); return en; }
 		if (doException)
 			error(EUnknownVariable(id));
@@ -816,21 +828,23 @@ class Interp {
 		cacheValid = true;
 	}
 
-	public static var importRedirects:Map<String, String> = new Map();
+	public static var importRedirects:Map<String, String>;
 	public static function getImportRedirect(className:String):String {
-		var redirect = importRedirects.get(className);
+		if(importRedirects == null) return className;
+		var redirect:Null<String> = importRedirects.get(className);
 		return redirect != null ? redirect : className;
 	}
 
-	public var localImportRedirects:Map<String, String> = new Map();
+	public var localImportRedirects:Map<String, String>;
 	public function getLocalImportRedirect(className:String):String {
-		var redirect = importRedirects.get(className);
-		if (redirect != null)
-			className = redirect;
-		redirect = localImportRedirects.get(className);
-		if (redirect != null)
-			className = redirect;
-		return className;
+		var redirect:Null<String> = null;
+		if (importRedirects != null)
+			redirect = importRedirects.get(className);
+
+		if (localImportRedirects != null)
+			redirect = localImportRedirects.get(className);
+
+		return redirect != null ? redirect : className;
 	}
 
 	/** Handles `class Foo { ... }` declarations (extracted from the expr() switch). **/
@@ -867,8 +881,22 @@ class Interp {
 
 	/** Handles `import` / `using` statements (extracted from the expr() switch). **/
 	@:noInline
-	function exprImport(clsName:String, aliasAs:Null<String>, isUsing:Bool):Void {
+	@:access(hscript.CustomClassHandler)
+	function exprImport(clsName:String, aliasAs:Null<String>, isUsing:Bool, isWildCard:Bool):Void {
 		if(!importEnabled) return;
+		
+		if (isWildCard) {
+			#if !hscriptNoWildcardImports
+				if(!allowWildcardImports) {
+					error(ECustom('Wildcard imports are disabled'));
+				}
+				exprImportWildcard(clsName.trim());
+				return;
+			#else
+				error(ECustom('Wildcard imports are omitted from this build'));
+				return;
+			#end
+		}
 
 		var splitClassName:Array<String> = [for (e in clsName.split(".")) e.trim()];
 		var realClassName = splitClassName.join(".");
@@ -894,20 +922,21 @@ class Interp {
 			return;
 		}
 		
+		// TODO: extract this method
 		function importResolve(__clsName:String):Null<Dynamic> {
 			var _realClassName = getLocalImportRedirect(__clsName);
-			if(importBlocklist.contains(_realClassName)) {
+			if(isBlocked(_realClassName)) {
 				warn(ECustom('Invalid class: $_realClassName is blacklisted'));
 				return null;
 			}
 
-			var _cl = Type.resolveClass(_realClassName);
-			if(_cl == null) _cl = Type.resolveClass('${_realClassName}_HSC');
+			var _cl = Tools.safeResolveClass(_realClassName);
+			if(_cl == null) _cl = Tools.safeResolveClass('${_realClassName}_HSC');
 			return _cl;
 		}
 
 		var cl = importResolve(realClassName);
-		var en = Type.resolveEnum(realClassName);
+		var en = isBlocked(realClassName) ? null : Tools.safeResolveEnum(realClassName);
 		//trace(realClassName, cl, en, splitClassName);
 
 		// Allow for flixel.ui.FlxBar.FlxBarFillDirection;
@@ -917,26 +946,42 @@ class Interp {
 				realClassName = splitClassName.join(".");
 
 				cl = importResolve(realClassName);
-				en = Type.resolveEnum(realClassName);
-				//trace(realClassName, cl, en, splitClassName);
+				en = isBlocked(realClassName) ? null : Tools.safeResolveEnum(realClassName);
 			}
 		}
 
 		if(cl == null && en == null) {
-			if(allowStaticImports) { //allows for static imports like "haxe.io.Path.normalize"
+			if(allowStaticImports && oldSplitName.length > 1) { //allows for static imports like "haxe.io.Path.normalize" for both compiled and scripted classes
 				var clPth:Array<String> = oldSplitName.copy();
 				var funcName:String = clPth.pop();
-				var statField:Dynamic = Reflect.getProperty(Type.resolveClass(StringTools.trim(clPth.join("."))), funcName);
+				var statField:Dynamic = null;
+
+				// scripted class
+				final handler = customClasses.get(clPth[clPth.length-1]);
+				if(handler != null) {
+					statField = handler.hasField(funcName) ? handler.getField(funcName, false) : null;
+				} else {
+					final parent = importResolve(clPth.join("."));
+					if (parent != null) {
+						statField = Reflect.getProperty(parent, funcName);
+					} 
+				}
 
 				if(statField != null) {
-					variables.set((toSetName != null && toSetName.length > 0 ? toSetName : funcName), statField);
+					final varName = (toSetName != null && toSetName.length > 0 ? toSetName : funcName);
+					variables.set(varName, statField);
+
+					// clear cache
+					varLocationCache.remove(varName);
+					__typeResolveCache.remove(varName);
+					
 					return;
 				}
 			}
 
 			beforeAlias = claVarName;
 			setAlias = aliasAs;
-			if(importFailedCallback == null || !importFailedCallback(oldSplitName, toSetName)){
+			if(importFailedCallback == null || !importFailedCallback(oldSplitName, toSetName, isWildCard)){
 				beforeAlias = null;
 				setAlias = null;
 				error(EInvalidClass(oldClassName));
@@ -976,6 +1021,30 @@ class Interp {
 			}
 		}
 	}
+
+	#if !hscriptNoWildcardImports
+	/** Handles `*`(wildcard) imports **/
+	@:noInline // whatever this does
+	function exprImportWildcard(pkg):Void {
+		final types  = TypeListRegistry.get(pkg);
+		
+		if(types == null) {
+			if (importFailedCallback == null || !importFailedCallback(pkg.split("."), null, true)) {
+				// copying the invalid class error
+				error(ECustom('Invalid package: $pkg was not found'));
+			}
+			return;
+		}
+
+		for (type in types) {
+			final full = pkg + '.'+ type;
+
+			if(isBlocked(full)) continue;
+			if(variables.exists(type) || customClasses.exists(type)) continue;
+			try exprImport(full, null, false, false) catch(e) {}
+		}
+	}
+	#end
 
 	/** Handles `enum` declarations (extracted from the expr() switch). **/
 	@:noInline
@@ -1092,8 +1161,8 @@ class Interp {
 			case EPackage(_):
 			case EClass(name, fields, extend, interfaces, isFinal):
 				exprClass(name, fields, extend, interfaces, isFinal);
-			case EImport(clsName, aliasAs, isUsing):
-				exprImport(clsName, aliasAs, isUsing);
+			case EImport(clsName, aliasAs, isUsing, isWildcard):
+				exprImport(clsName, aliasAs, isUsing, isWildcard);
 			case EEnum(en, isAbstract):
 				exprEnum(en, isAbstract);
 			case ERegex(e, f):
@@ -1572,7 +1641,12 @@ class Interp {
 					case ":bypassAccessor":
 						final oldAccessor:Bool = isBypassAccessor;
 						isBypassAccessor = true;
-						val = expr(e);
+						try {
+							val = expr(e);
+						} catch(e){
+							isBypassAccessor = oldAccessor;
+							rethrow(e);
+						}
 						isBypassAccessor = oldAccessor;
 					default:
 						val = expr(e);
@@ -1653,25 +1727,17 @@ class Interp {
 	}
 
 	inline function makeIterator(v:Dynamic, ?allowKeyValue = false):Iterator<Dynamic> {
-		#if js
-		// don't use try/catch (very slow)
+		#if (js || cpp)
 		if(v is Array) {
 			return allowKeyValue ? (v:Array<Dynamic>).keyValueIterator() : (v:Array<Dynamic>).iterator();
 		}
+		#end
+		#if js
+		// don't use try/catch (very slow)
 		if(allowKeyValue && v.keyValueIterator != null)
 			v = v.keyValueIterator();
 		else if (v.iterator != null)
 			v = v.iterator();
-		#elseif cpp
-		if (v is Array) {
-			return allowKeyValue ? (v:Array<Dynamic>).keyValueIterator() : (v:Array<Dynamic>).iterator();
-		}
-		if (allowKeyValue) {
-			try v = v.keyValueIterator() catch (e:Dynamic) {};
-		}
-		if (v.hasNext == null || v.next == null) {
-			try v = v.iterator() catch (e:Dynamic) {};
-		}
 		#else
 		if(allowKeyValue) 
 			try v = v.keyValueIterator() catch (e:Dynamic) {};
@@ -1706,9 +1772,11 @@ class Interp {
 		if(isKeyValue)
 			declared.push({n: ithv, old: locals.get(ithv), depth: depth});
 		declared.push({n: n, old: locals.get(n), depth: depth});
-		var it = makeIterator(expr(it), isKeyValue);
+		var it:Iterator<Dynamic> = makeIterator(expr(it), isKeyValue);
+		#if !hl
 		var _hasNext = it.hasNext;
 		var _next = it.next;
+		#end
 		var reuseVar = depth == 0 || !bodyHasFunctionLiteral(e);
 		var kvDecl:DeclaredVar = null;
 		var varDecl:DeclaredVar = null;
@@ -1716,8 +1784,8 @@ class Interp {
 			if (isKeyValue) kvDecl = {r: null, depth: depth};
 			varDecl = {r: null, depth: depth};
 		}
-		while (_hasNext()) {
-			var next = _next();
+		while (#if hl it.hasNext() #else _hasNext() #end) {
+			var next:Dynamic = #if hl it.next() #else _next() #end ;
 			if (isKeyValue) {
 				if (reuseVar) {
 					kvDecl.r = next.key;
@@ -1773,7 +1841,7 @@ class Interp {
 	static function walkHasFunctionLiteral(e:Expr):Bool {
 		return switch (Tools.expr(e)) {
 			case EFunction(_, _, _, _, _, _, _, _, _, _): true;
-			case EConst(_) | EIdent(_) | EBreak | EContinue | EPackage(_) | ERegex(_, _) | EImport(_, _, _): false;
+			case EConst(_) | EIdent(_) | EBreak | EContinue | EPackage(_) | ERegex(_, _) | EImport(_, _, _, _): false;
 			case EVar(_, _, ev, _, _, _, _, _, _, _): ev != null && walkHasFunctionLiteral(ev);
 			case EParent(x) | EUnop(_, _, x) | EThrow(x) | EMeta(_, _, x) | ECast(x, _):
 				walkHasFunctionLiteral(x);
@@ -1890,9 +1958,11 @@ class Interp {
 		var cached = __fieldTypeCache.get(fullPath);
 		if (cached != null)
 			return cached == _TYPE_PATH_NEG ? null : cached;
-		var cl:Dynamic = Type.resolveClass(fullPath);
+		if (isBlocked(fullPath))
+			return null;
+		var cl:Dynamic = Tools.safeResolveClass(fullPath);
 		if (cl == null)
-			cl = Type.resolveEnum(fullPath);
+			cl = Tools.safeResolveEnum(fullPath);
 		__fieldTypeCache.set(fullPath, cl != null ? cl : _TYPE_PATH_NEG);
 		return cl;
 	}
@@ -2138,7 +2208,7 @@ class Interp {
 	function cnew(cl:String, args:Array<Dynamic>):Dynamic {
 		var c:Dynamic = __cnewClassCache.get(cl);
 		if (c == null) {
-			c = Type.resolveClass(cl);
+			c = isBlocked(cl) ? null : Tools.safeResolveClass(cl);
 			if (c != null)
 				__cnewClassCache.set(cl, c);
 		}

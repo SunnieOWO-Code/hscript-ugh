@@ -133,29 +133,24 @@ class Parser {
 			["+", "-"],
 			["<<", ">>", ">>>"],
 			["|", "&", "^"],
+			["??"],
 			["==", "!=", ">", "<", ">=", "<="],
 			["..."],
 			["&&"],
 			["||"],
 			["=","+=","-=","*=","/=","%=","<<=",">>=",">>>=","|=","&=","^=","=>","??" + "="],
-			["->", "??"],
+			["->"],
 			["is"]
 		];
-		opPriority = new Map();
-		opRightAssoc = new Map();
-		#if (haxe >= "4.0.0")
-		for(i => p in priorities) 
+		opPriority = [];
+		opRightAssoc = [];
+		for(i => p in priorities) {
+			final isEq:Bool = p[0] == "=";
 			for(x in p) {
 				opPriority.set(x, i);
-				if( i == 9 ) opRightAssoc.set(x, true);
+				if( isEq ) opRightAssoc.set(x, true);
 			}
-		#else
-		for( i in 0...priorities.length )
-			for( x in priorities[i] ) {
-				opPriority.set(x, i);
-				if( i == 9 ) opRightAssoc.set(x, true);
-			}
-		#end
+		}
 		for( x in ["!", "++", "--", "~"] ) // unary "-" handled in parser directly!
 			opPriority.set(x, (x == "++" || x == "--") ? -1 : -2);
 	}
@@ -989,6 +984,7 @@ class Parser {
 			var isUsing = id == "using";
 			var oldReadPos = readPos;
 			var tk = token();
+			var isWildcard = false;
 			switch( tk ) {
 				case TPOpen:
 					if(isUsing) error(ECustom('Expected identifier'),tokenMin,tokenMax);
@@ -1018,6 +1014,7 @@ class Parser {
 						if( t != TDot ) {
 							if(t.match(TId("as"))) {
 								if(isUsing) error(ECustom('Expected . or ;'),tokenMin,tokenMax);
+								if(isWildcard) error(ECustom('Expected . or ; or as'),tokenMin,tokenMax);
 								t = token();
 								switch( t ) {
 									case TId(id):
@@ -1035,6 +1032,9 @@ class Parser {
 						switch( t ) {
 							case TId(id):
 								path.push(id);
+							case TOp("*") if(!isUsing):
+								isWildcard = true; 
+								break;
 							default:
 								unexpected(t);
 						}
@@ -1042,7 +1042,7 @@ class Parser {
 					ensure(TSemicolon);
 					push(TSemicolon);
 					var p = path.join(".");
-					mk(EImport(p, asname, isUsing),p1);
+					mk(EImport(p, asname, isUsing, isWildcard),p1);
 				default:
 					unexpected(tk);
 					null;

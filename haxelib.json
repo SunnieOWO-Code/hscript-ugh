@@ -1,9 +1,9 @@
 {
-  "name": "hscript-improved",
+  "name": "hscript-ugh",
   "url": "https://github.com/HaxeFoundation/hscript",
   "license": "MIT",
   "description": "Haxe Script is a scripting engine for a subset of the Haxe language",
   "version": "2.4.0",
-  "releasenote": "Haxe 4.0 final + type checking/completion (hscript.Checker)",
+  "releasenote": "Haxe 4.2.5 compatibility (no ?. / ?? / ??= / Context.getAllModuleTypes in host code)",
   "contributors": ["ncannasse","HaxeFoundation"]
 }

@@ -17,7 +17,7 @@ on:
   pull_request:
 
 env:
-  HAXE_VERSION: 4.3.7
+  HAXE_VERSION: 4.2.5
 
 jobs:
   build:

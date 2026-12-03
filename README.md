@@ -1,11 +1,16 @@
-hscript-improved
+hscript-ugh
 =======
+
+> **Fork note:** hscript-ugh is a fork of [CodenameCrew/hscript-improved](https://github.com/CodenameCrew/hscript-improved), adapted to build with **Haxe 4.2.5**.
+> The host code no longer uses Haxe 4.3-only features (`?.`, `??`, `??=`, `Context.getAllModuleTypes`).
+> The *scripting language* itself still supports `?.`, `??` and `??=` inside scripts.
+> Tests need the `hx3compat` haxelib (for `haxe.unit`) and `-dce no`, as in `bin/build-interp.hxml`.
 
 - [Features](docs/FEATURES.md)
 
 How to install
 ```
-haxelib git hscript-improved https://github.com/CodenameCrew/hscript-improved.git
+haxelib git hscript-ugh https://github.com/TU_USUARIO/hscript-ugh.git
 ```
 
 To enable custom classes support you have to do this in project.xml
