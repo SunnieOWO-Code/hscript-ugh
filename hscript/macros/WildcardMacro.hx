@@ -32,11 +32,11 @@ final class WildcardMacro { // uses rtti to store type names
 							final arr:Array<Expr> = [
 								macro $v {
 									[
-										for(i in allTypes) { // Context.getAllModuleTypes() is Haxe 4.3+ only
-											final typeName = switch i {
-												case TInst(cls, _):
-													cls.toString();
-												case TEnum(enum_, _):
+									for(i in allTypes) { // Context.getAllModuleTypes() is Haxe 4.3+ only
+										final typeName = switch i {
+										case TInst(cls, _):
+											cls.toString();
+										case TEnum(enum_, _):
 													enum_.toString();
 												case _: null;
 											}
